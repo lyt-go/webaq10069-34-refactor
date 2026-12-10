@@ -1,4 +1,5 @@
 import type { EntryRow } from '@/data/types'
+import { parseSizeKB, validateVolumePair } from './size-check'
 
 export const MODULE = 'size'
 export const ENTITY = '体积统计'
@@ -9,16 +10,8 @@ export const REQUIRED_FIELDS = ["分片编号", "压缩前", "压缩后"]
 export const STATUS_ORDER = ["草稿", "待确认", "已确认", "已撤回"]
 export const ACTION_RULES: Record<string, string> = {"记录统计": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"}
 
-function parseKB(value: string): number | null {
-  const trimmed = value.trim().toLowerCase()
-  const kbMatch = trimmed.match(/^([\d.]+)\s*kb?$/i)
-  if (kbMatch) return parseFloat(kbMatch[1])
-  const mbMatch = trimmed.match(/^([\d.]+)\s*mb?$/i)
-  if (mbMatch) return parseFloat(mbMatch[1]) * 1024
-  const num = Number(trimmed)
-  return isNaN(num) || num < 0 ? null : num
-}
-
+// 尺寸校验与压缩实验（brotli）共用 src/domain/size-check.ts：
+// 合法读数口径不变，`1.2.3KB` 这类无效小数会被拒绝新增。
 export function validate(values: Record<string, string>): string[] {
   const errors: string[] = []
   for (const field of REQUIRED_FIELDS) {
@@ -29,17 +22,14 @@ export function validate(values: Record<string, string>): string[] {
   if (values['分片编号']?.trim() && !/^SIZE-\d{4}$/.test(values['分片编号'].trim())) {
     errors.push('分片编号格式需为 SIZE-XXXX')
   }
-  const before = parseKB(values['压缩前'] ?? '')
-  const after = parseKB(values['压缩后'] ?? '')
-  if (values['压缩前']?.trim() && before === null) {
-    errors.push('压缩前体积格式错误')
-  }
-  if (values['压缩后']?.trim() && after === null) {
-    errors.push('压缩后体积格式错误')
-  }
-  if (before !== null && after !== null && after > before) {
-    errors.push('压缩后体积不能大于压缩前体积')
-  }
+  errors.push(
+    ...validateVolumePair(values, {
+      beforeField: '压缩前',
+      afterField: '压缩后',
+      beforeLabel: '压缩前体积',
+      afterLabel: '压缩后体积',
+    }),
+  )
   if (values['登记编号']?.trim() && !/^SIZE-\d{4}$/.test(values['登记编号'].trim())) {
     errors.push('登记编号格式需为 SIZE-XXXX')
   }
@@ -57,8 +47,8 @@ export function domainSnapshot(rows: EntryRow[]) {
   let totalBefore = 0
   let totalAfter = 0
   for (const row of rows) {
-    totalBefore += parseKB(String(row['压缩前'] ?? '')) || 0
-    totalAfter += parseKB(String(row['压缩后'] ?? '')) || 0
+    totalBefore += parseSizeKB(String(row['压缩前'] ?? '')) || 0
+    totalAfter += parseSizeKB(String(row['压缩后'] ?? '')) || 0
   }
   const saved = totalBefore - totalAfter
   const reductionRate = totalBefore > 0 ? ((saved / totalBefore) * 100).toFixed(1) : '0'
@@ -80,8 +70,8 @@ export function domainSnapshot(rows: EntryRow[]) {
 export function totalVolumeSaved(rows: EntryRow[]): number {
   let saved = 0
   for (const row of rows) {
-    const before = parseKB(String(row['压缩前'] ?? '')) || 0
-    const after = parseKB(String(row['压缩后'] ?? '')) || 0
+    const before = parseSizeKB(String(row['压缩前'] ?? '')) || 0
+    const after = parseSizeKB(String(row['压缩后'] ?? '')) || 0
     saved += Math.max(0, before - after)
   }
   return saved
@@ -90,8 +80,8 @@ export function totalVolumeSaved(rows: EntryRow[]): number {
 // 计算每个分片的压缩率
 export function compressionRatio(rows: EntryRow[]): { id: number; before: number; after: number; ratio: number }[] {
   return rows.map(r => {
-    const before = parseKB(String(r['压缩前'] ?? '')) || 0
-    const after = parseKB(String(r['压缩后'] ?? '')) || 0
+    const before = parseSizeKB(String(r['压缩前'] ?? '')) || 0
+    const after = parseSizeKB(String(r['压缩后'] ?? '')) || 0
     return {
       id: Number(r.id),
       before,
@@ -113,7 +103,7 @@ export function sizeDistribution(rows: EntryRow[]): { range: string; count: numb
   return ranges.map(({ min, max, label }) => ({
     range: label,
     count: rows.filter(r => {
-      const before = parseKB(String(r['压缩前'] ?? '')) || 0
+      const before = parseSizeKB(String(r['压缩前'] ?? '')) || 0
       return before >= min && before <= max
     }).length,
   }))
@@ -125,8 +115,8 @@ export function volumeByOwner(rows: EntryRow[]): { owner: string; totalBefore: n
   for (const row of rows) {
     const owner = String(row['负责人'] ?? '未知')
     const existing = map.get(owner) || { totalBefore: 0, totalAfter: 0 }
-    existing.totalBefore += parseKB(String(row['压缩前'] ?? '')) || 0
-    existing.totalAfter += parseKB(String(row['压缩后'] ?? '')) || 0
+    existing.totalBefore += parseSizeKB(String(row['压缩前'] ?? '')) || 0
+    existing.totalAfter += parseSizeKB(String(row['压缩后'] ?? '')) || 0
     map.set(owner, existing)
   }
   return [...map.entries()].map(([owner, v]) => ({
@@ -143,8 +133,8 @@ export function volumeByVersion(rows: EntryRow[]): Record<string, { before: numb
   for (const row of rows) {
     const version = String(row['生效版本'] ?? '未知')
     if (!dist[version]) dist[version] = { before: 0, after: 0 }
-    dist[version].before += parseKB(String(row['压缩前'] ?? '')) || 0
-    dist[version].after += parseKB(String(row['压缩后'] ?? '')) || 0
+    dist[version].before += parseSizeKB(String(row['压缩前'] ?? '')) || 0
+    dist[version].after += parseSizeKB(String(row['压缩后'] ?? '')) || 0
   }
   return dist
 }

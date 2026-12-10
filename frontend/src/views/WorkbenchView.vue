@@ -33,6 +33,10 @@
       </ul>
     </details>
 
+    <SizePanel v-if="meta.key === 'size'" />
+    <BrotliPanel v-else-if="meta.key === 'brotli'" />
+    <ComparePanel v-else-if="meta.key === 'compare2'" />
+
     <div class="stat-row">
       <article v-for="item in stats" :key="item.label" class="stat-card">
         <span class="stat-label">{{ item.label }}</span>
@@ -95,6 +99,7 @@
           <span>{{ field }}</span>
           <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
         </label>
+        <p v-if="createError" class="sc-msg err" data-testid="create-error">{{ createError }}</p>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
           <button class="btn primary" data-testid="submit-create" type="submit" :disabled="creating">
@@ -112,7 +117,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import {
   createEntry,
@@ -127,7 +132,11 @@ import {
 } from '@/api/local-service'
 import { domainFor } from '@/domain'
 import { listRows } from '@/data/local-store'
+import { ENTRIES_CHANGED_EVENT } from '@/data/scenario-store'
 import type { EntryRow } from '@/data/types'
+import SizePanel from '@/components/scenario/SizePanel.vue'
+import BrotliPanel from '@/components/scenario/BrotliPanel.vue'
+import ComparePanel from '@/components/scenario/ComparePanel.vue'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -139,6 +148,7 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const createError = ref('')
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -254,19 +264,25 @@ async function batchRollbackAll() {
 function openCreate() {
   createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
   errorMessage.value = ''
+  createError.value = ''
   showCreate.value = true
 }
 
 async function submitCreate() {
   creating.value = true
   errorMessage.value = ''
+  createError.value = ''
   try {
     const result = await createEntry(meta.key, createValues.value)
-    if (!result.ok) throw new Error(result.message)
+    if (!result.ok) {
+      createError.value = result.message
+      throw new Error(result.message)
+    }
     showCreate.value = false
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '登记失败'
+    if (!createError.value) createError.value = errorMessage.value
   } finally {
     creating.value = false
   }
@@ -297,5 +313,15 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+function onEntriesChanged() {
+  void reload()
+}
+
+onMounted(() => {
+  void reload()
+  window.addEventListener(ENTRIES_CHANGED_EVENT, onEntriesChanged)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener(ENTRIES_CHANGED_EVENT, onEntriesChanged)
+})
 </script>

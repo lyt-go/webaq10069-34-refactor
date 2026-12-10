@@ -70,3 +70,41 @@ npm run build
 - 状态流转由 `local-service.ts` 统一落盘，模块级字段校验和动作规则在
   `frontend/src/domain/<模块>.ts`，共享页面不写业务判断。
 - 想回到初始数据：清掉浏览器里 `chunk-station:entries` 这一项，或调用 `resetModule(模块)`。
+
+## 尺寸核对、生产实测与版本订正（size / brotli / compare2）
+
+体积统计的「记录统计」与压缩实验的「确认压缩」共用 `src/domain/size-check.ts`
+这一份尺寸校验：`512KB`、`1.2KB`、`2.5MB`、纯数字（按 KB）等合法写法口径不变；
+`1.2.3KB` 这类多小数点无效小数会在两个入口同时被拒绝新增（旧实现会被
+`parseFloat` 截成 `1.2` 静默入账）。历史行里已经落库的原始文本不改写，
+在两个页面的「原人工登记读数」卡片中以红色无效标记原样保留，并附注旧宽松口径
+曾计入的数值，便于回查。
+
+三个页面在通用工作台之外各有一块协作面板，工作流状态（订正单、实测样本）保存在
+`chunk-station:entries` 同一个 localStorage blob 的 `__sizeCheckWorkflow__` 桶里：
+
+- **体积统计 `/size`**：查看两个模块的原人工登记与实测字节；对一笔旧对比采用过的
+  误录发起「按原发布申请补正」（订正单 `CORR-xxxx`，始终先保留原人工记录），
+  可「重新打开同一份已交付旧对比」，或经待办跳到版本对比继续提交；同一来源+原读数
+  重复申请会被拦截并引导复用原待办。
+- **压缩实验 `/brotli`**：对同一生产脚本真实发起 gzip 与未压缩两笔响应采样
+  （`src/domain/probe.ts`），两张卡片单列「实际收到的响应体字节」
+  （优先 `Content-Length`，并用 Resource Timing / `arrayBuffer` 交叉核对）。
+  默认地址 `/desk.js?ce=gzip` 与 `/desk.js?ce=identity` 由 `vite.config.ts`
+  内的编码中间件在 `dev` 与 `preview` 下提供（仓库自带的 `desk.js` 即被测量脚本，
+  实测 210 字节 / gzip 164 字节）；也可在面板里改成任意生产服务器地址。
+  另附零依赖独立服务器：`npm run probe:server -- [root] [port]`（默认 8123，带 CORS）。
+  样本流转为 已收齐 → 复查人「领取」→ 提交审核 → 审核采用；可两笔一起领取。
+- **版本对比 `/compare2`**：重新打开任意已交付旧对比查看不可变史料；对订正单执行
+  「按原订正再次提交（原人工记录）」或「采用生产实测提交」。实测路径要求 gzip 与
+  未压缩两笔都已审核采用，缺一即拒绝公开为实测结果（实测差异按字节写入，如 `-46B`，
+  并在新对比行上保存 `measuredGzipBytes/measuredIdentityBytes/measuredSavedBytes`
+  与来源 URL）。每次提交生成回执；同一订正单/同一去重键已有生效补正时，再次提交只返回
+  重复选择回执、不再新增对比记录，保证一次补正只交付一次。旧对比行永远不会被实测数据
+  覆盖，新补正以新的 `COMP-xxxx` 记录交付并通过 `correctionId/sourceCompareCode/
+  originalRawReading` 等字段保留完整出处。
+
+验证：`npm run typecheck`、`npm run build` 通过；`src/domain/` 的校验与订正状态机
+可用 esbuild 打包后在 Node 下跑断言；浏览器端已用 Playwright + 无头 Chromium 跑通
+「合法登记 / `1.2.3KB` 被拒 / 真实 164·210 字节采样 / 领取审核 / 人工订正交付与
+重复回执拦截 / 实测 `-46B` 交付 / 刷新持久化 / 预置历史误录叙事」全流程。

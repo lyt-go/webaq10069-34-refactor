@@ -11,18 +11,39 @@ export const ACTION_RULES: Record<string, string> = {"生成对比": "已确认"
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(-\w+)?$/
 
-function parseDelta(value: string): number | null {
+export type DeltaExact = {
+  /** 按既有台账口径换算后的 KB 数值（B 按 1024 换算）。 */
+  kb: number
+  /** 以字节为单位的精确值（仅当输入使用 B/字节 单位时存在）。 */
+  bytes: number | null
+  sign: 1 | -1
+}
+
+// 支持 +123KB, -45KB, +1.2MB, 裸数字（按 KB），以及实测补正用的 -46B / +46字节。
+const DELTA_RE = /^([+-]?)(\d+(?:\.\d+)?|\.\d+)\s*(kb|k|mb|m|b|字节)?$/i
+
+export function parseDeltaExact(value: string): DeltaExact | null {
   const trimmed = value.trim()
-  // 匹配 +123KB, -45KB, +1.2MB 等格式
-  const match = trimmed.match(/^([+-]?)([\d.]+)\s*(kb|mb|KB|MB)?$/)
+  const match = trimmed.match(DELTA_RE)
   if (!match) {
     const num = Number(trimmed)
-    return isNaN(num) ? null : num
+    return Number.isNaN(num) ? null : { kb: num, bytes: null, sign: num < 0 ? -1 : 1 }
   }
-  const sign = match[1] === '-' ? -1 : 1
-  const val = parseFloat(match[2])
+  const sign: 1 | -1 = match[1] === '-' ? -1 : 1
+  const val = Number.parseFloat(match[2])
+  if (!Number.isFinite(val)) return null
   const unit = (match[3] || '').toLowerCase()
-  return sign * val * (unit === 'mb' ? 1024 : 1)
+  if (unit === 'b' || unit === '字节') {
+    const bytes = sign * val
+    return { kb: bytes / 1024, bytes, sign }
+  }
+  const kbFactor = unit === 'mb' || unit === 'm' ? 1024 : 1
+  return { kb: sign * val * kbFactor, bytes: null, sign }
+}
+
+function parseDelta(value: string): number | null {
+  const exact = parseDeltaExact(value)
+  return exact ? exact.kb : null
 }
 
 export function validate(values: Record<string, string>): string[] {
@@ -41,8 +62,8 @@ export function validate(values: Record<string, string>): string[] {
   if (values['基准版本']?.trim() && values['对比版本']?.trim() && values['基准版本'].trim() === values['对比版本'].trim()) {
     errors.push('基准版本与对比版本不能相同')
   }
-  if (values['体积差异']?.trim() && parseDelta(values['体积差异'].trim()) === null) {
-    errors.push('体积差异格式错误，支持 +123KB 或 -45KB')
+  if (values['体积差异']?.trim() && parseDeltaExact(values['体积差异'].trim()) === null) {
+    errors.push('体积差异格式错误，支持 +123KB、-45KB、-46B 或 +1.2MB')
   }
   if (values['登记编号']?.trim() && !/^COMP-\d{4}$/.test(values['登记编号'].trim())) {
     errors.push('登记编号格式需为 COMP-XXXX')

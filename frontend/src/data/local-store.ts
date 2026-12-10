@@ -48,6 +48,23 @@ export function saveRows(key: string, rows: EntryRow[]): void {
   }
 }
 
+// 同一持久化 blob 内的非登记表业务桶（尺寸核对、实测样本、订正单等工作流状态）。
+// 仍走 cache + 同一个 STORAGE_KEY，避免与 saveRows 互相覆盖。
+export function getBucket<T>(bucket: string, fallback: T): T {
+  const all = allRows() as Record<string, unknown>
+  const value = all[bucket]
+  if (value === undefined || value === null) return fallback
+  return value as T
+}
+
+export function saveBucket(bucket: string, value: unknown): void {
+  const next = { ...allRows(), [bucket]: value }
+  cache = next as Record<string, EntryRow[]>
+  if (typeof window !== 'undefined' && window.localStorage) {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+  }
+}
+
 export function resetRows(key: string): EntryRow[] {
   const rows = clone(SEED_ROWS[key] ?? [])
   saveRows(key, rows)

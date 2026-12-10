@@ -1,4 +1,5 @@
 import type { EntryRow } from '@/data/types'
+import { parseSizeKB, validateVolumePair } from './size-check'
 
 export const MODULE = 'brotli'
 export const ENTITY = '压缩实验'
@@ -12,16 +13,8 @@ export const ACTION_RULES: Record<string, string> = {"确认压缩": "已确认"
 const VALID_ALGORITHMS = ['gzip', 'brotli', 'zstd', 'deflate', 'lz4', 'snappy', 'zopfli']
 const ALGORITHM_RE = /^(gzip|brotli|zstd|deflate|lz4|snappy|zopfli)$/i
 
-function parseVolumeKB(value: string): number | null {
-  const trimmed = value.trim().toLowerCase()
-  const kbMatch = trimmed.match(/^([\d.]+)\s*kb?$/i)
-  if (kbMatch) return parseFloat(kbMatch[1])
-  const mbMatch = trimmed.match(/^([\d.]+)\s*mb?$/i)
-  if (mbMatch) return parseFloat(mbMatch[1]) * 1024
-  const num = Number(trimmed)
-  return isNaN(num) || num < 0 ? null : num
-}
-
+// 尺寸校验与体积统计（size）共用 src/domain/size-check.ts。
+// `1.2.3KB` 这类无效小数在两个入口都会被拒绝；合法读数（含 1.2KB）口径不变。
 export function validate(values: Record<string, string>): string[] {
   const errors: string[] = []
   for (const field of REQUIRED_FIELDS) {
@@ -32,20 +25,16 @@ export function validate(values: Record<string, string>): string[] {
   if (values['算法名称']?.trim() && !ALGORITHM_RE.test(values['算法名称'].trim())) {
     errors.push(`算法名称必须为：${VALID_ALGORITHMS.join('、')}`)
   }
-  const original = parseVolumeKB(values['原体积'] ?? '')
-  const compressed = parseVolumeKB(values['压缩体积'] ?? '')
-  if (values['原体积']?.trim() && original === null) {
-    errors.push('原体积格式错误')
-  }
-  if (values['压缩体积']?.trim() && compressed === null) {
-    errors.push('压缩体积格式错误')
-  }
-  if (original !== null && compressed !== null && compressed > original) {
-    errors.push('压缩体积不能大于原体积（非正常压缩行为）')
-  }
-  if (original !== null && compressed !== null && compressed === original) {
-    errors.push('压缩体积等于原体积（压缩无效）')
-  }
+  errors.push(
+    ...validateVolumePair(values, {
+      beforeField: '原体积',
+      afterField: '压缩体积',
+      beforeLabel: '原体积',
+      afterLabel: '压缩体积',
+      rejectEqual: true,
+      equalMessage: '压缩体积等于原体积（压缩无效）',
+    }),
+  )
   if (values['登记编号']?.trim() && !/^BROT-\d{4}$/.test(values['登记编号'].trim())) {
     errors.push('登记编号格式需为 BROT-XXXX')
   }
@@ -64,8 +53,8 @@ export function domainSnapshot(rows: EntryRow[]) {
   let totalCompressed = 0
   const algoDist: Record<string, number> = {}
   for (const row of rows) {
-    totalOriginal += parseVolumeKB(String(row['原体积'] ?? '')) || 0
-    totalCompressed += parseVolumeKB(String(row['压缩体积'] ?? '')) || 0
+    totalOriginal += parseSizeKB(String(row['原体积'] ?? '')) || 0
+    totalCompressed += parseSizeKB(String(row['压缩体积'] ?? '')) || 0
     const algo = String(row['算法名称'] ?? '').toLowerCase()
     if (algo) algoDist[algo] = (algoDist[algo] || 0) + 1
   }
@@ -92,8 +81,8 @@ export function compressionByAlgorithm(rows: EntryRow[]): { algo: string; count:
     const algo = String(row['算法名称'] ?? '未知').toLowerCase()
     const exists = map.get(algo) || { count: 0, totalOriginal: 0, totalCompressed: 0 }
     exists.count++
-    exists.totalOriginal += parseVolumeKB(String(row['原体积'] ?? '')) || 0
-    exists.totalCompressed += parseVolumeKB(String(row['压缩体积'] ?? '')) || 0
+    exists.totalOriginal += parseSizeKB(String(row['原体积'] ?? '')) || 0
+    exists.totalCompressed += parseSizeKB(String(row['压缩体积'] ?? '')) || 0
     map.set(algo, exists)
   }
   return [...map.entries()].map(([algo, v]) => ({
@@ -108,8 +97,8 @@ export function compressionByAlgorithm(rows: EntryRow[]): { algo: string; count:
 export function bestCompressionResult(rows: EntryRow[]): { algo: string; original: number; compressed: number; ratio: number } | null {
   let best: { algo: string; original: number; compressed: number; ratio: number } | null = null
   for (const row of rows) {
-    const original = parseVolumeKB(String(row['原体积'] ?? '')) || 0
-    const compressed = parseVolumeKB(String(row['压缩体积'] ?? '')) || 0
+    const original = parseSizeKB(String(row['原体积'] ?? '')) || 0
+    const compressed = parseSizeKB(String(row['压缩体积'] ?? '')) || 0
     if (original <= 0) continue
     const ratio = 1 - compressed / original
     if (!best || ratio > best.ratio) {
@@ -129,13 +118,13 @@ export function compressionBySizeRange(rows: EntryRow[]): { range: string; count
   ]
   return ranges.map(({ min, max, label }) => {
     const matched = rows.filter(r => {
-      const original = parseVolumeKB(String(r['原体积'] ?? '')) || 0
+      const original = parseSizeKB(String(r['原体积'] ?? '')) || 0
       return original >= min && original <= max
     })
     let totalRatio = 0
     for (const r of matched) {
-      const original = parseVolumeKB(String(r['原体积'] ?? '')) || 0
-      const compressed = parseVolumeKB(String(r['压缩体积'] ?? '')) || 0
+      const original = parseSizeKB(String(r['原体积'] ?? '')) || 0
+      const compressed = parseSizeKB(String(r['压缩体积'] ?? '')) || 0
       if (original > 0) totalRatio += 1 - compressed / original
     }
     return {
@@ -169,9 +158,9 @@ export function compressionByVersion(rows: EntryRow[]): Record<string, number> {
 // 跨模块：检查压缩实验的原体积是否与size模块的体积对应
 export function checkCompressionAgainstSize(algoName: string, sizeRows: EntryRow[]): { matched: boolean; closestSize: number | null } {
   const volumes = sizeRows
-    .map(r => parseVolumeKB(String(r['压缩前'] ?? '')))
+    .map(r => parseSizeKB(String(r['压缩前'] ?? '')))
     .filter((v): v is number => v !== null)
-  const target = parseVolumeKB(algoName)
+  const target = parseSizeKB(algoName)
   if (target === null) {
     return { matched: false, closestSize: null }
   }
